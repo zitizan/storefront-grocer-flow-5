@@ -19,6 +19,8 @@ export function SidebarShell({ shell, title, subtitle, children }: SidebarShellP
     cloudSyncActive,
     firebaseUser,
     signInWithGoogle,
+    resendVerificationEmail,
+    refreshFirebaseAuthUser,
     syncWorkspaceToCloudNow,
     logout,
     branding,
@@ -284,6 +286,38 @@ export function SidebarShell({ shell, title, subtitle, children }: SidebarShellP
               >
                 Push Store to Cloud
               </button>
+            </div>
+          ) : firebaseUser ? (
+            <div className="p-gutter-sm rounded bg-warning-container/60 border border-warning/40 flex flex-col gap-gutter-xs">
+              <div className="flex items-center justify-between gap-gutter-xs">
+                <span className="font-label text-label-md text-on-warning-container">
+                  Verify Email to Sync
+                </span>
+                <span className="material-symbols-outlined text-title-md text-on-warning-container" aria-hidden="true">
+                  mark_email_unread
+                </span>
+              </div>
+              {firebaseUser.email && (
+                <span className="font-mono text-mono-sm text-on-warning-container/90 truncate">
+                  {firebaseUser.email}
+                </span>
+              )}
+              <div className="grid grid-cols-2 gap-gutter-xs pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => void refreshFirebaseAuthUser()}
+                  className="px-2 py-1 rounded bg-light-primary text-light-on-primary font-label text-label-sm cursor-pointer"
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void resendVerificationEmail()}
+                  className="px-2 py-1 rounded border border-on-warning-container/40 text-on-warning-container font-label text-label-sm cursor-pointer"
+                >
+                  Resend
+                </button>
+              </div>
             </div>
           ) : (
             <button

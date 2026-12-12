@@ -3,6 +3,10 @@ import { useAppState } from '../context/AppStateContext';
 import { BANNER_PRODUCE_URL } from '../data/initialData';
 import type { CatalogCategory, CatalogDepartment, Product } from '../types';
 import { formatCatalogPriceInput } from '../utils/catalogCrud';
+import {
+  uploadImageToFirebaseStorage,
+  type StorageAssetFolder,
+} from '../services/firebaseStorage';
 import { ResilientImage } from './ResilientImage';
 
 export interface CategoryManagerProps {
@@ -15,16 +19,6 @@ type StatusFilter = 'ALL' | 'VISIBLE' | 'HIDDEN' | 'LOW_STOCK';
 type CatalogViewMode = 'cards' | 'table';
 
 const PAGE_SIZE = 24;
-
-function readImageAsDataUrl(file: File, onLoaded: (dataUrl: string) => void) {
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') {
-      onLoaded(reader.result);
-    }
-  };
-  reader.readAsDataURL(file);
-}
 
 function matchesCategoryName(productCategory: string, categoryName: string): boolean {
   const pCat = productCategory.trim().toLowerCase();
@@ -40,6 +34,7 @@ export function CategoryManager({
   onSelectCategoryFilter,
 }: CategoryManagerProps) {
   const {
+    activeStoreKey,
     departments,
     addDepartment,
     updateDepartment,
@@ -59,6 +54,8 @@ export function CategoryManager({
     branding,
     showToast,
   } = useAppState();
+
+  const [uploadingTarget, setUploadingTarget] = useState<string | null>(null);
 
   const departmentOptions = useMemo(() => {
     const titles = departments.map((d) => d.title);
@@ -699,24 +696,51 @@ export function CategoryManager({
     onEditProduct(latest);
   };
 
+  const uploadCatalogImage = async (
+    file: File,
+    folder: StorageAssetFolder,
+    targetKey: string,
+    onUploaded: (downloadUrl: string) => void,
+    toastMessage: string,
+  ) => {
+    setUploadingTarget(targetKey);
+    try {
+      const result = await uploadImageToFirebaseStorage(file, {
+        storeKey: activeStoreKey,
+        folder,
+      });
+      onUploaded(result.downloadUrl);
+      showToast(toastMessage);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to upload image to Firebase Storage.');
+    } finally {
+      setUploadingTarget((prev) => (prev === targetKey ? null : prev));
+    }
+  };
+
   const handleUploadProductImage = (product: Product, file: File) => {
-    readImageAsDataUrl(file, (dataUrl) => {
-      const currentDraft = productDraftsRef.current[product.id] ?? getProductDraft(product);
-      const nextDraft = {
-        ...currentDraft,
-        imageUrl: dataUrl,
-      };
-      productDraftsRef.current = {
-        ...productDraftsRef.current,
-        [product.id]: nextDraft,
-      };
-      setProductDrafts((prev) => ({
-        ...prev,
-        [product.id]: nextDraft,
-      }));
-      updateProduct({ ...product, imageUrl: dataUrl });
-      showToast(`Updated image for "${product.name}"`);
-    });
+    void uploadCatalogImage(
+      file,
+      'products',
+      `product-${product.id}`,
+      (downloadUrl) => {
+        const currentDraft = productDraftsRef.current[product.id] ?? getProductDraft(product);
+        const nextDraft = {
+          ...currentDraft,
+          imageUrl: downloadUrl,
+        };
+        productDraftsRef.current = {
+          ...productDraftsRef.current,
+          [product.id]: nextDraft,
+        };
+        setProductDrafts((prev) => ({
+          ...prev,
+          [product.id]: nextDraft,
+        }));
+        updateProduct({ ...product, imageUrl: downloadUrl });
+      },
+      `Uploaded image for "${product.name}"`,
+    );
   };
 
   const handleToggleProductVisibility = (product: Product) => {
@@ -1109,16 +1133,24 @@ export function CategoryManager({
                 className="px-2 py-1.5 rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface cursor-pointer hover:bg-light-surface-container shrink-0"
               >
                 <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  upload
+                  {uploadingTarget === 'new-cat' ? 'hourglass_top' : 'upload'}
                 </span>
                 <input
                   type="file"
                   accept="image/*"
+                  disabled={uploadingTarget === 'new-cat'}
                   className="sr-only"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
+                    e.target.value = '';
                     if (file) {
-                      readImageAsDataUrl(file, (url) => setCatImgInput(url));
+                      void uploadCatalogImage(
+                        file,
+                        'categories',
+                        'new-cat',
+                        (url) => setCatImgInput(url),
+                        `Uploaded category image: ${file.name}`,
+                      );
                     }
                   }}
                 />
@@ -1389,19 +1421,24 @@ export function CategoryManager({
                             className="px-2 py-1 rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface hover:bg-light-surface-container cursor-pointer shrink-0 inline-flex items-center gap-1 font-label text-label-sm"
                           >
                             <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                              upload
+                              {uploadingTarget === `edit-cat-${cat.id}` ? 'hourglass_top' : 'upload'}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={uploadingTarget === `edit-cat-${cat.id}`}
                               className="sr-only"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (file) {
-                                  readImageAsDataUrl(file, (url) => {
-                                    setEditCatImg(url);
-                                    showToast(`Loaded new image for ${cat.name}`);
-                                  });
+                                  void uploadCatalogImage(
+                                    file,
+                                    'categories',
+                                    `edit-cat-${cat.id}`,
+                                    (url) => setEditCatImg(url),
+                                    `Uploaded new image for ${cat.name}`,
+                                  );
                                 }
                               }}
                             />
@@ -1470,14 +1507,19 @@ export function CategoryManager({
                       <input
                         type="file"
                         accept="image/*"
+                        disabled={uploadingTarget === `thumb-cat-${cat.id}`}
                         className="sr-only"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (!file) return;
-                          readImageAsDataUrl(file, (dataUrl) => {
-                            updateCategory(cat.id, { imageUrl: dataUrl });
-                            showToast(`Updated image for "${cat.name}"`);
-                          });
+                          void uploadCatalogImage(
+                            file,
+                            'categories',
+                            `thumb-cat-${cat.id}`,
+                            (downloadUrl) => updateCategory(cat.id, { imageUrl: downloadUrl }),
+                            `Uploaded image for "${cat.name}"`,
+                          );
                         }}
                       />
                     </label>
@@ -2001,16 +2043,24 @@ export function CategoryManager({
                       className="px-2 py-1 rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface cursor-pointer hover:bg-light-surface-container shrink-0"
                     >
                       <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                        upload
+                        {uploadingTarget === 'quick-prod' ? 'hourglass_top' : 'upload'}
                       </span>
                       <input
                         type="file"
                         accept="image/*"
+                        disabled={uploadingTarget === 'quick-prod'}
                         className="sr-only"
                         onChange={(e) => {
                           const file = e.target.files?.[0];
+                          e.target.value = '';
                           if (file) {
-                            readImageAsDataUrl(file, (url) => setQuickProdImg(url));
+                            void uploadCatalogImage(
+                              file,
+                              'products',
+                              'quick-prod',
+                              (url) => setQuickProdImg(url),
+                              `Uploaded product image: ${file.name}`,
+                            );
                           }
                         }}
                       />
@@ -2114,9 +2164,11 @@ export function CategoryManager({
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={uploadingTarget === `product-${product.id}`}
                               className="sr-only"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (file) handleUploadProductImage(product, file);
                               }}
                             />
@@ -2258,15 +2310,19 @@ export function CategoryManager({
                           className="px-2 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface hover:bg-light-surface-container cursor-pointer shrink-0 inline-flex items-center gap-1 font-label text-label-sm"
                         >
                           <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                            upload
+                            {uploadingTarget === `product-${product.id}` ? 'hourglass_top' : 'upload'}
                           </span>
-                          <span>Image</span>
+                          <span>
+                            {uploadingTarget === `product-${product.id}` ? 'Uploading...' : 'Image'}
+                          </span>
                           <input
                             type="file"
                             accept="image/*"
+                            disabled={uploadingTarget === `product-${product.id}`}
                             className="sr-only"
                             onChange={(e) => {
                               const file = e.target.files?.[0];
+                              e.target.value = '';
                               if (file) handleUploadProductImage(product, file);
                             }}
                           />
@@ -2403,9 +2459,11 @@ export function CategoryManager({
                                 <input
                                   type="file"
                                   accept="image/*"
+                                  disabled={uploadingTarget === `product-${product.id}`}
                                   className="sr-only"
                                   onChange={(e) => {
                                     const file = e.target.files?.[0];
+                                    e.target.value = '';
                                     if (file) handleUploadProductImage(product, file);
                                   }}
                                 />

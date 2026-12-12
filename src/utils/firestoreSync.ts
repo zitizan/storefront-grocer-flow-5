@@ -54,7 +54,7 @@ import {
 } from './firestorePayloads';
 import { cleanDomainForEnv } from './freshStoreConfig';
 
-const BOOTSTRAP_ADMIN_EMAIL = 'murshid.lk@gmail.com';
+const BOOTSTRAP_ADMIN_EMAIL = 'computerdemoai@gmail.com';
 let cachedAdminCheck: { uid: string; isAdmin: boolean } | null = null;
 
 export function isFirebaseVerifiedSession(): boolean {
@@ -82,6 +82,26 @@ export async function isCurrentUserAdminInFirestore(): Promise<boolean> {
     return isAdmin;
   } catch {
     return false;
+  }
+}
+
+export async function ensureBootstrappedAdminDocInFirestore(): Promise<void> {
+  if (!isFirebaseBootstrappedAdmin() || !auth.currentUser) return;
+  const uid = auth.currentUser.uid;
+  const email = (auth.currentUser.email || BOOTSTRAP_ADMIN_EMAIL).trim().toLowerCase();
+  const ref = doc(db, 'admins', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        uid,
+        email,
+        createdAt: serverTimestamp(),
+      });
+    }
+    cachedAdminCheck = { uid, isAdmin: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `admins/${uid}`);
   }
 }
 

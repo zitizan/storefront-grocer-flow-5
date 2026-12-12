@@ -15,6 +15,8 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     toggleTheme,
     navigate,
     isFreshStoreMode,
+    signInWithGoogle,
+    sendPasswordReset,
     loginWithMultiMethod,
     completeInvitedUserPassword,
     registerMerchantAccount,
@@ -30,7 +32,11 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
   const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [credLoading, setCredLoading] = useState<boolean>(false);
+  const [regLoading, setRegLoading] = useState<boolean>(false);
+  const [googleLoading, setGoogleLoading] = useState<boolean>(false);
+  const [resetLoading, setResetLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   // Invited user password setup state
   const [inviteEmail, setInviteEmail] = useState('');
@@ -78,6 +84,19 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setErrorMsg(null);
+    setGoogleLoading(true);
+    try {
+      const res = await signInWithGoogle(targetRoute);
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Google sign-in failed.');
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   const handleInvitePasswordSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -101,18 +120,40 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
     setMode('signin');
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const res = registerMerchantAccount({
-      name: regName,
-      email: regEmail,
-      password: regPassword,
-      storeName: regStoreName,
-      whatsappNumber: regWhatsapp,
-    });
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Registration failed');
+    setInfoMsg(null);
+    setRegLoading(true);
+    try {
+      const res = await registerMerchantAccount({
+        name: regName,
+        email: regEmail,
+        password: regPassword,
+        storeName: regStoreName,
+        whatsappNumber: regWhatsapp,
+      });
+      if (!res.ok) {
+        setErrorMsg(res.error || 'Registration failed');
+      }
+    } finally {
+      setRegLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setResetLoading(true);
+    try {
+      const res = await sendPasswordReset(email);
+      if (res.ok) {
+        setInfoMsg(`Password reset link sent to ${email.trim().toLowerCase()}. Check your inbox.`);
+      } else {
+        setErrorMsg(res.error || 'Could not send password reset email.');
+      }
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -295,6 +336,18 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
             </div>
           )}
 
+          {infoMsg && (
+            <div
+              role="status"
+              className="p-gutter-md rounded bg-success-container text-on-success-container font-label text-label-md flex items-center gap-gutter-sm"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                check_circle
+              </span>
+              <span>{infoMsg}</span>
+            </div>
+          )}
+
           {mode === 'invite' ? (
             <form onSubmit={handleInvitePasswordSubmit} className="flex flex-col gap-gutter-md">
               <div className="flex flex-col gap-gutter-xs">
@@ -460,13 +513,25 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                     <label htmlFor="login-password" className="font-label text-label-md">
                       Password
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      className="font-label text-label-md text-light-primary dark:text-dark-primary cursor-pointer"
-                    >
-                      {showPassword ? 'Hide' : 'Show'}
-                    </button>
+                    <div className="flex items-center gap-gutter-md">
+                      {loginMethod === 'email' && (
+                        <button
+                          type="button"
+                          disabled={resetLoading}
+                          onClick={() => void handlePasswordReset()}
+                          className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary cursor-pointer disabled:opacity-50"
+                        >
+                          {resetLoading ? 'Sending...' : 'Forgot password?'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="font-label text-label-md text-light-primary dark:text-dark-primary cursor-pointer"
+                      >
+                        {showPassword ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
                   </div>
                   <input
                     id="login-password"
@@ -481,7 +546,7 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
 
                 <button
                   type="submit"
-                  disabled={credLoading}
+                  disabled={credLoading || googleLoading}
                   className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity disabled:opacity-60 cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
@@ -496,9 +561,31 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                   </span>
                 </button>
               </form>
+
+              <div className="flex items-center gap-gutter-sm my-1">
+                <div className="h-px flex-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+                <span className="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  or continue with cloud account
+                </span>
+                <div className="h-px flex-1 bg-light-outline-variant dark:bg-dark-outline-variant" />
+              </div>
+
+              <button
+                type="button"
+                disabled={credLoading || googleLoading}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high font-label text-label-lg transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-md text-light-primary dark:text-dark-primary" aria-hidden="true">
+                  cloud_done
+                </span>
+                <span>
+                  {googleLoading ? 'Connecting Google Account...' : 'Sign In with Google (Cloud Sync)'}
+                </span>
+              </button>
             </div>
           ) : (
-            <form onSubmit={handleRegisterSubmit} className="flex flex-col gap-gutter-md">
+            <form onSubmit={(e) => void handleRegisterSubmit(e)} className="flex flex-col gap-gutter-md">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
                 <div className="flex flex-col gap-gutter-xs">
                   <label htmlFor="reg-name" className="font-label text-label-md">
@@ -569,21 +656,27 @@ export function LoginPage({ requiredRole, targetRoute }: LoginPageProps) {
                   id="reg-password"
                   type="password"
                   required
+                  minLength={6}
                   value={regPassword}
                   onChange={(e) => setRegPassword(e.target.value)}
-                  placeholder="Minimum 4 characters"
+                  placeholder="Minimum 6 characters"
                   className="px-gutter-md py-gutter-sm rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-body text-body-md"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity cursor-pointer"
+                disabled={regLoading}
+                className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-95 font-label text-label-lg transition-opacity disabled:opacity-60 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   rocket_launch
                 </span>
-                <span>Create Store &amp; Launch Merchant Portal</span>
+                <span>
+                  {regLoading
+                    ? 'Creating Firebase Account & Store...'
+                    : 'Create Store & Launch Merchant Portal'}
+                </span>
               </button>
             </form>
           )}

@@ -31,9 +31,7 @@ service cloud.firestore {
       return isVerifiedUser() &&
         'email' in request.auth.token &&
         request.auth.token.email is string &&
-        (request.auth.token.email.lower() == 'murshid.lk@gmail.com' ||
-          request.auth.token.email == 'murshid.lk@gmail.com' ||
-          request.auth.token.email == 'Murshid.lk@gmail.com');
+        request.auth.token.email.lower() == 'computerdemoai@gmail.com';
     }
 
     function isAdmin() {
@@ -294,27 +292,30 @@ service cloud.firestore {
 
     // Connectivity health-check document
     match /test/{docId} {
-      allow get: if docId == 'connection';
+      allow get: if docId == 'connection' || isAdmin();
     }
 
     // Super Admin UID registry
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && isVerifiedUser() && (request.auth.uid == adminUid || isAdmin());
-      allow list: if isBootstrappedAdmin();
-      allow create: if isValidId(adminUid) && isAdmin() && isValidAdminProfile(incoming()) && incoming().createdAt == request.time;
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) && isValidAdminProfile(incoming()) &&
+        incoming().uid == adminUid &&
+        incoming().createdAt == request.time &&
+        isAdmin();
       allow update: if false;
-      allow delete: if isValidId(adminUid) && isBootstrappedAdmin() && adminUid != request.auth.uid;
+      allow delete: if isValidId(adminUid) && isAdmin() && adminUid != request.auth.uid;
     }
 
     // Private Platform User Profiles (PII Isolated)
     match /platformUsers/{userUid} {
       allow get: if isValidId(userUid) && isVerifiedUser() && (request.auth.uid == userUid || isAdmin());
-      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(userUid) && isVerifiedUser() && isValidPlatformUser(incoming()) &&
         incoming().uid == userUid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || (request.auth.uid == userUid && incoming().role == 'MERCHANT' && incoming().status == 'ACTIVE'));
+        ((request.auth.uid == userUid && incoming().role == 'MERCHANT' && incoming().status == 'ACTIVE') || isAdmin());
       allow update: if isValidId(userUid) && isVerifiedUser() && isValidPlatformUser(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
@@ -331,12 +332,12 @@ service cloud.firestore {
     // Tenant Registry
     match /tenants/{tenantId} {
       allow get: if isValidId(tenantId) && isVerifiedUser() && (resource == null || existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isBootstrappedAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(tenantId) && isVerifiedUser() && isValidTenant(incoming()) &&
         incoming().id == tenantId &&
-        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin());
       allow update: if isValidId(tenantId) && isVerifiedUser() && isValidTenant(incoming()) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
@@ -352,11 +353,11 @@ service cloud.firestore {
     // Public Domain Routing Index (No PII)
     match /domainBindings/{domainKey} {
       allow get: if isValidId(domainKey);
-      allow list: if resource.data.isPublic == true;
+      allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(domainKey) && isVerifiedUser() && isValidDomainBinding(incoming()) &&
         incoming().domainKey == domainKey &&
-        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin());
       allow update: if isValidId(domainKey) && isVerifiedUser() && isValidDomainBinding(incoming()) &&
         incoming().domainKey == existing().domainKey &&
         incoming().ownerUid == existing().ownerUid &&
@@ -369,12 +370,12 @@ service cloud.firestore {
     // Storefront Root & Public Catalog Subcollections
     match /stores/{storeId} {
       allow get: if isValidId(storeId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || resource.data.ownerUid == request.auth.uid || isAdmin())));
-      allow list: if resource.data.isPublic == true || isBootstrappedAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
+      allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(storeId) && isVerifiedUser() && isValidStore(incoming()) &&
         incoming().storeId == storeId &&
-        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (incoming().ownerUid == request.auth.uid || isAdmin());
       allow update: if isValidId(storeId) && isVerifiedUser() && isValidStore(incoming()) &&
         incoming().storeId == existing().storeId &&
         incoming().ownerUid == existing().ownerUid &&
@@ -394,137 +395,149 @@ service cloud.firestore {
 
       match /departments/{departmentId} {
         allow get: if isValidId(storeId) && isValidId(departmentId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || isStoreOwner(storeId) || isAdmin())));
-        allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+        allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(storeId) && isValidId(departmentId) && isVerifiedUser() &&
-          storeExists(storeId) &&
           isValidDepartment(incoming()) &&
           incoming().id == departmentId &&
           incoming().storeId == storeId &&
-          (isStoreOwner(storeId) || isAdmin()) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) &&
+          (isStoreOwner(storeId) || isAdmin());
         allow update: if isValidId(storeId) && isValidId(departmentId) && isVerifiedUser() && isValidDepartment(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (isStoreOwner(storeId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'badge', 'isPublic', 'updatedAt']);
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isStoreOwner(storeId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'badge', 'isPublic', 'updatedAt']))
+          );
         allow delete: if isValidId(storeId) && isValidId(departmentId) && isVerifiedUser() && (isStoreOwner(storeId) || isAdmin());
       }
 
       match /categories/{categoryId} {
         allow get: if isValidId(storeId) && isValidId(categoryId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || isStoreOwner(storeId) || isAdmin())));
-        allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+        allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(storeId) && isValidId(categoryId) && isVerifiedUser() &&
-          storeExists(storeId) &&
           isValidCategory(incoming()) &&
           incoming().id == categoryId &&
           incoming().storeId == storeId &&
-          (isStoreOwner(storeId) || isAdmin()) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) &&
+          (isStoreOwner(storeId) || isAdmin());
         allow update: if isValidId(storeId) && isValidId(categoryId) && isVerifiedUser() && isValidCategory(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (isStoreOwner(storeId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'imageUrl', 'subcategories', 'active', 'isPublic', 'updatedAt']);
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isStoreOwner(storeId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'imageUrl', 'subcategories', 'active', 'isPublic', 'updatedAt']))
+          );
         allow delete: if isValidId(storeId) && isValidId(categoryId) && isVerifiedUser() && (isStoreOwner(storeId) || isAdmin());
       }
 
       match /products/{productId} {
         allow get: if isValidId(storeId) && isValidId(productId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || isStoreOwner(storeId) || isAdmin())));
-        allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+        allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(storeId) && isValidId(productId) && isVerifiedUser() &&
-          storeExists(storeId) &&
           isValidProduct(incoming()) &&
           incoming().id == productId &&
           incoming().storeId == storeId &&
-          (isStoreOwner(storeId) || isAdmin()) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) &&
+          (isStoreOwner(storeId) || isAdmin());
         allow update: if isValidId(storeId) && isValidId(productId) && isVerifiedUser() && isValidProduct(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (isStoreOwner(storeId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'sku', 'category', 'subcategory', 'variants', 'basePrice', 'oldPrice',
-            'badge', 'stock', 'available', 'description', 'origin', 'nutritionNote',
-            'imageUrl', 'isPublic', 'updatedAt'
-          ]);
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isStoreOwner(storeId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'sku', 'category', 'subcategory', 'variants', 'basePrice', 'oldPrice',
+                'badge', 'stock', 'available', 'description', 'origin', 'nutritionNote',
+                'imageUrl', 'isPublic', 'updatedAt'
+              ]))
+          );
         allow delete: if isValidId(storeId) && isValidId(productId) && isVerifiedUser() && (isStoreOwner(storeId) || isAdmin());
       }
 
       match /banners/{bannerId} {
         allow get: if isValidId(storeId) && isValidId(bannerId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || isStoreOwner(storeId) || isAdmin())));
-        allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+        allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(storeId) && isValidId(bannerId) && isVerifiedUser() &&
-          storeExists(storeId) &&
           isValidBanner(incoming()) &&
           incoming().id == bannerId &&
           incoming().storeId == storeId &&
-          (isStoreOwner(storeId) || isAdmin()) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) &&
+          (isStoreOwner(storeId) || isAdmin());
         allow update: if isValidId(storeId) && isValidId(bannerId) && isVerifiedUser() && isValidBanner(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (isStoreOwner(storeId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'tag', 'cta', 'imageUrl', 'active', 'isPublic', 'updatedAt']);
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isStoreOwner(storeId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'tag', 'cta', 'imageUrl', 'active', 'isPublic', 'updatedAt']))
+          );
         allow delete: if isValidId(storeId) && isValidId(bannerId) && isVerifiedUser() && (isStoreOwner(storeId) || isAdmin());
       }
 
       match /coupons/{couponId} {
         allow get: if isValidId(storeId) && isValidId(couponId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || isStoreOwner(storeId) || isAdmin())));
-        allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+        allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(storeId) && isValidId(couponId) && isVerifiedUser() &&
-          storeExists(storeId) &&
           isValidCoupon(incoming()) &&
           incoming().id == couponId &&
           incoming().storeId == storeId &&
-          (isStoreOwner(storeId) || isAdmin()) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) &&
+          (isStoreOwner(storeId) || isAdmin());
         allow update: if isValidId(storeId) && isValidId(couponId) && isVerifiedUser() && isValidCoupon(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (isStoreOwner(storeId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['code', 'description', 'active', 'isPublic', 'updatedAt']);
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isStoreOwner(storeId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['code', 'description', 'active', 'isPublic', 'updatedAt']))
+          );
         allow delete: if isValidId(storeId) && isValidId(couponId) && isVerifiedUser() && (isStoreOwner(storeId) || isAdmin());
       }
 
       match /shippingMethods/{methodId} {
         allow get: if isValidId(storeId) && isValidId(methodId) && ((resource == null && isVerifiedUser()) || (resource != null && (resource.data.isPublic == true || isStoreOwner(storeId) || isAdmin())));
-        allow list: if resource.data.isPublic == true || (isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin()));
+        allow list: if resource.data.isPublic == true || isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid);
         allow create: if isValidId(storeId) && isValidId(methodId) && isVerifiedUser() &&
-          storeExists(storeId) &&
           isValidShippingMethod(incoming()) &&
           incoming().id == methodId &&
           incoming().storeId == storeId &&
-          (isStoreOwner(storeId) || isAdmin()) &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) &&
+          (isStoreOwner(storeId) || isAdmin());
         allow update: if isValidId(storeId) && isValidId(methodId) && isVerifiedUser() && isValidShippingMethod(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          (isStoreOwner(storeId) || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'regionNote', 'rate', 'isFree', 'isPublic', 'updatedAt']);
+          incoming().updatedAt == request.time && (
+            isAdmin() ||
+            (isStoreOwner(storeId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'regionNote', 'rate', 'isFree', 'isPublic', 'updatedAt']))
+          );
         allow delete: if isValidId(storeId) && isValidId(methodId) && isVerifiedUser() && (isStoreOwner(storeId) || isAdmin());
       }
 
@@ -536,19 +549,22 @@ service cloud.firestore {
           isStoreOwner(storeId) ||
           isAdmin()
         );
-        allow list: if isBootstrappedAdmin() || (isVerifiedUser() && (
+        allow list: if isAdmin() || (isVerifiedUser() && (
           resource.data.customerUid == request.auth.uid ||
           resource.data.storeOwnerUid == request.auth.uid
         ));
         allow create: if isValidId(storeId) && isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming()) &&
-          storeExists(storeId) &&
           incoming().id == orderId &&
           incoming().storeId == storeId &&
-          incoming().storeOwnerUid == get(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid &&
-          incoming().customerUid == request.auth.uid &&
-          incoming().status == 'PENDING_WHATSAPP' &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          storeExists(storeId) && (
+            isAdmin() || (
+              incoming().customerUid == request.auth.uid &&
+              incoming().status == 'PENDING_WHATSAPP' &&
+              incoming().storeOwnerUid == get(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid
+            )
+          );
         allow update: if isValidId(storeId) && isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming()) &&
           incoming().id == existing().id &&
           incoming().storeId == existing().storeId &&
@@ -557,10 +573,10 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time && (
             isAdmin() ||
-            (isStoreOwner(storeId) &&
-              existing().status != 'DELIVERED' &&
+            (existing().status != 'DELIVERED' &&
               existing().status != 'CANCELLED' &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+              isStoreOwner(storeId))
           );
         allow delete: if isValidId(storeId) && isValidId(orderId) && isAdmin();
       }
@@ -569,12 +585,13 @@ service cloud.firestore {
     // Platform System Settings (Admin Only)
     match /systemSettings/{settingId} {
       allow get: if isValidId(settingId) && isAdmin();
-      allow list: if isBootstrappedAdmin();
-      allow create: if isValidId(settingId) && isAdmin() && isValidSystemSettings(incoming()) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(settingId) && isAdmin() && isValidSystemSettings(incoming()) &&
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isValidSystemSettings(incoming()) &&
+        incoming().updatedAt == request.time && isAdmin();
+      allow update: if isValidId(settingId) && isValidSystemSettings(incoming()) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'rootDomain', 'cnameTarget', 'defaultLanguage', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['platformName', 'rootDomain', 'cnameTarget', 'defaultLanguage', 'updatedAt']) &&
+        isAdmin();
       allow delete: if isValidId(settingId) && isAdmin();
     }
   }

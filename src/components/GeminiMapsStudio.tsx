@@ -9,6 +9,10 @@ import {
 } from '@vis.gl/react-google-maps';
 import { useAppState } from '../context/AppStateContext';
 import { BANNER_PRODUCE_URL } from '../data/initialData';
+import {
+  uploadDataUrlToFirebaseStorage,
+  uploadImageToFirebaseStorage,
+} from '../services/firebaseStorage';
 
 export type StudioTab = 'maps' | 'image' | 'chat';
 
@@ -144,8 +148,9 @@ export function GeminiMapsStudio({
   className?: string;
   onApplyGeneratedImage?: (imageUrl: string, prompt: string) => void;
 }) {
-  const { products, updateProduct, showToast } = useAppState();
+  const { activeStoreKey, products, updateProduct, showToast } = useAppState();
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+  const [applyingImage, setApplyingImage] = useState<boolean>(false);
 
   // ============================================================================
   // 1 & 3. Google Maps Platform + Maps Grounding (gemini-4-hydrogen + googleMaps)
@@ -245,6 +250,7 @@ export function GeminiMapsStudio({
 
   const handleUploadSourceImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -255,6 +261,17 @@ export function GeminiMapsStudio({
       }
     };
     reader.readAsDataURL(file);
+
+    void uploadImageToFirebaseStorage(file, {
+      storeKey: activeStoreKey,
+      folder: 'studio',
+    })
+      .then(() => {
+        showToast(`Uploaded source image "${file.name}" to Firebase Storage`);
+      })
+      .catch(() => {
+        // Local data URL remains available for Gemini Image Studio editing even if not yet signed in
+      });
   };
 
   const handleLoadCatalogProductForEdit = async (imageUrl: string) => {
@@ -323,19 +340,39 @@ export function GeminiMapsStudio({
     }
   };
 
-  const handleApplyImageToCatalogProduct = () => {
-    if (!generatedImageUrl) return;
-    if (onApplyGeneratedImage) {
-      onApplyGeneratedImage(generatedImageUrl, imagePrompt);
-      return;
+  const handleApplyImageToCatalogProduct = async () => {
+    if (!generatedImageUrl || applyingImage) return;
+    setApplyingImage(true);
+    try {
+      let finalImageUrl = generatedImageUrl;
+      if (generatedImageUrl.startsWith('data:')) {
+        const uploaded = await uploadDataUrlToFirebaseStorage(
+          generatedImageUrl,
+          `studio-${Date.now()}.png`,
+          {
+            storeKey: activeStoreKey,
+            folder: 'studio',
+          },
+        );
+        finalImageUrl = uploaded.downloadUrl;
+      }
+
+      if (onApplyGeneratedImage) {
+        onApplyGeneratedImage(finalImageUrl, imagePrompt);
+        return;
+      }
+      const targetProduct = products.find((p) => p.id === selectedProductIdToApply);
+      if (!targetProduct) return;
+      updateProduct({
+        ...targetProduct,
+        imageUrl: finalImageUrl,
+      });
+      showToast(`Uploaded & applied image to "${targetProduct.name}"`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to upload image to Firebase Storage.');
+    } finally {
+      setApplyingImage(false);
     }
-    const targetProduct = products.find((p) => p.id === selectedProductIdToApply);
-    if (!targetProduct) return;
-    updateProduct({
-      ...targetProduct,
-      imageUrl: generatedImageUrl,
-    });
-    showToast(`Applied generated image to "${targetProduct.name}"`);
   };
 
   // ============================================================================
@@ -980,10 +1017,11 @@ export function GeminiMapsStudio({
                   )}
                   <button
                     type="button"
-                    onClick={handleApplyImageToCatalogProduct}
-                    className="px-3 py-1.5 rounded bg-light-primary text-light-on-primary font-label text-[12px] font-semibold cursor-pointer"
+                    disabled={applyingImage}
+                    onClick={() => void handleApplyImageToCatalogProduct()}
+                    className="px-3 py-1.5 rounded bg-light-primary text-light-on-primary font-label text-[12px] font-semibold disabled:opacity-60 cursor-pointer"
                   >
-                    Apply to Product
+                    {applyingImage ? 'Uploading to Storage...' : 'Apply to Product'}
                   </button>
                 </div>
               </>

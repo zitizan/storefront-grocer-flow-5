@@ -22,6 +22,10 @@ import {
   normalizeDomainInput,
 } from '../utils/customDomain';
 import { formatCatalogPriceInput } from '../utils/catalogCrud';
+import {
+  uploadImageToFirebaseStorage,
+  type StorageAssetFolder,
+} from '../services/firebaseStorage';
 
 type CmsTab = 'catalog' | 'banners' | 'branding' | 'coupons';
 
@@ -45,6 +49,7 @@ function convertDriveUrlIfNeeded(raw: string): string {
 
 export function MerchantDashboard() {
   const {
+    activeStoreKey,
     isCustomStore,
     onboardingSteps,
     toggleOnboardingStep,
@@ -76,6 +81,9 @@ export function MerchantDashboard() {
     navigate,
     showToast,
   } = useAppState();
+
+  const [uploadingAsset, setUploadingAsset] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
 
   const [activeTab, setActiveTab] = useState<CmsTab>('catalog');
   const [showExtraCatalogTools, setShowExtraCatalogTools] = useState(true);
@@ -326,14 +334,29 @@ export function MerchantDashboard() {
 
   // Background 60-second Google Sheet & Firestore pull now runs silently at app root without flickering UI spinner
 
-  const handleProductImageFileSelect = (file: File, onLoaded: (dataUrl: string) => void) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onLoaded(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+  const handleImageFileUpload = async (
+    file: File,
+    folder: StorageAssetFolder,
+    uploadKey: string,
+    onUploaded: (downloadUrl: string) => void,
+    successLabel: string,
+  ) => {
+    setUploadingAsset(uploadKey);
+    setUploadProgress(0);
+    try {
+      const result = await uploadImageToFirebaseStorage(file, {
+        storeKey: activeStoreKey,
+        folder,
+        onProgress: (pct) => setUploadProgress(pct),
+      });
+      onUploaded(result.downloadUrl);
+      showToast(`${successLabel}: ${file.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to upload image to Firebase Storage.');
+    } finally {
+      setUploadingAsset(null);
+      setUploadProgress(0);
+    }
   };
 
   const openAddProductModal = (presetCategory?: string, presetSubcategory?: string) => {
@@ -1396,25 +1419,36 @@ export function MerchantDashboard() {
                             className="w-full px-2 py-1 rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-[11px]"
                           />
                           <label className="cursor-pointer inline-flex items-center justify-between gap-1 px-2 py-1 rounded border border-dashed border-light-outline-variant bg-light-surface dark:bg-dark-surface hover:border-light-primary font-mono text-[11px]">
-                            <span className="truncate">{brandingForm.logoFilename}</span>
+                            <span className="truncate">
+                              {uploadingAsset === 'lightLogo'
+                                ? `Uploading ${uploadProgress}%...`
+                                : brandingForm.logoFilename}
+                            </span>
                             <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                              upload
+                              {uploadingAsset === 'lightLogo' ? 'hourglass_top' : 'upload'}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={uploadingAsset === 'lightLogo'}
                               className="sr-only"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (!file) return;
-                                handleProductImageFileSelect(file, (dataUrl) => {
-                                  setBrandingForm((prev) => ({
-                                    ...prev,
-                                    logoFilename: file.name,
-                                    lightLogoUrl: dataUrl,
-                                  }));
-                                  showToast(`Loaded Light Logo: ${file.name}`);
-                                });
+                                void handleImageFileUpload(
+                                  file,
+                                  'branding',
+                                  'lightLogo',
+                                  (downloadUrl) => {
+                                    setBrandingForm((prev) => ({
+                                      ...prev,
+                                      logoFilename: file.name,
+                                      lightLogoUrl: downloadUrl,
+                                    }));
+                                  },
+                                  'Uploaded Light Logo',
+                                );
                               }}
                             />
                           </label>
@@ -1474,26 +1508,35 @@ export function MerchantDashboard() {
                           />
                           <label className="cursor-pointer inline-flex items-center justify-between gap-1 px-2 py-1 rounded border border-dashed border-light-outline-variant bg-light-surface dark:bg-dark-surface hover:border-light-primary font-mono text-[11px]">
                             <span className="truncate">
-                              {brandingForm.darkLogoFilename || 'dark-logo.svg'}
+                              {uploadingAsset === 'darkLogo'
+                                ? `Uploading ${uploadProgress}%...`
+                                : brandingForm.darkLogoFilename || 'dark-logo.svg'}
                             </span>
                             <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                              upload
+                              {uploadingAsset === 'darkLogo' ? 'hourglass_top' : 'upload'}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={uploadingAsset === 'darkLogo'}
                               className="sr-only"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (!file) return;
-                                handleProductImageFileSelect(file, (dataUrl) => {
-                                  setBrandingForm((prev) => ({
-                                    ...prev,
-                                    darkLogoFilename: file.name,
-                                    darkLogoUrl: dataUrl,
-                                  }));
-                                  showToast(`Loaded Dark Logo: ${file.name}`);
-                                });
+                                void handleImageFileUpload(
+                                  file,
+                                  'branding',
+                                  'darkLogo',
+                                  (downloadUrl) => {
+                                    setBrandingForm((prev) => ({
+                                      ...prev,
+                                      darkLogoFilename: file.name,
+                                      darkLogoUrl: downloadUrl,
+                                    }));
+                                  },
+                                  'Uploaded Dark Logo',
+                                );
                               }}
                             />
                           </label>
@@ -1544,25 +1587,36 @@ export function MerchantDashboard() {
                             className="w-full px-2 py-1 rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-[11px]"
                           />
                           <label className="cursor-pointer inline-flex items-center justify-between gap-1 px-2 py-1 rounded border border-dashed border-light-outline-variant bg-light-surface dark:bg-dark-surface hover:border-light-primary font-mono text-[11px]">
-                            <span className="truncate">{brandingForm.faviconFilename}</span>
+                            <span className="truncate">
+                              {uploadingAsset === 'favicon'
+                                ? `Uploading ${uploadProgress}%...`
+                                : brandingForm.faviconFilename}
+                            </span>
                             <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                              upload
+                              {uploadingAsset === 'favicon' ? 'hourglass_top' : 'upload'}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={uploadingAsset === 'favicon'}
                               className="sr-only"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (!file) return;
-                                handleProductImageFileSelect(file, (dataUrl) => {
-                                  setBrandingForm((prev) => ({
-                                    ...prev,
-                                    faviconFilename: file.name,
-                                    faviconUrl: dataUrl,
-                                  }));
-                                  showToast(`Loaded Favicon: ${file.name}`);
-                                });
+                                void handleImageFileUpload(
+                                  file,
+                                  'branding',
+                                  'favicon',
+                                  (downloadUrl) => {
+                                    setBrandingForm((prev) => ({
+                                      ...prev,
+                                      faviconFilename: file.name,
+                                      faviconUrl: downloadUrl,
+                                    }));
+                                  },
+                                  'Uploaded Favicon',
+                                );
                               }}
                             />
                           </label>
@@ -1614,26 +1668,35 @@ export function MerchantDashboard() {
                           />
                           <label className="cursor-pointer inline-flex items-center justify-between gap-1 px-2 py-1 rounded border border-dashed border-light-outline-variant bg-light-surface dark:bg-dark-surface hover:border-light-primary font-mono text-[11px]">
                             <span className="truncate">
-                              {brandingForm.appIconFilename || 'pwa-512x512.png'}
+                              {uploadingAsset === 'appIcon'
+                                ? `Uploading ${uploadProgress}%...`
+                                : brandingForm.appIconFilename || 'pwa-512x512.png'}
                             </span>
                             <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
-                              upload
+                              {uploadingAsset === 'appIcon' ? 'hourglass_top' : 'upload'}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={uploadingAsset === 'appIcon'}
                               className="sr-only"
                               onChange={(e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = '';
                                 if (!file) return;
-                                handleProductImageFileSelect(file, (dataUrl) => {
-                                  setBrandingForm((prev) => ({
-                                    ...prev,
-                                    appIconFilename: file.name,
-                                    appIconUrl: dataUrl,
-                                  }));
-                                  showToast(`Loaded App Icon: ${file.name}`);
-                                });
+                                void handleImageFileUpload(
+                                  file,
+                                  'branding',
+                                  'appIcon',
+                                  (downloadUrl) => {
+                                    setBrandingForm((prev) => ({
+                                      ...prev,
+                                      appIconFilename: file.name,
+                                      appIconUrl: downloadUrl,
+                                    }));
+                                  },
+                                  'Uploaded App Icon',
+                                );
                               }}
                             />
                           </label>
@@ -2641,20 +2704,29 @@ export function MerchantDashboard() {
                 <div className="flex flex-wrap items-center gap-gutter-xs">
                   <label className="cursor-pointer inline-flex items-center gap-1 px-gutter-sm py-1 rounded bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-label text-label-md">
                     <span className="material-symbols-outlined text-body-md" aria-hidden="true">
-                      upload
+                      {uploadingAsset === 'productModal' ? 'hourglass_top' : 'upload'}
                     </span>
-                    <span>Upload Local Image</span>
+                    <span>
+                      {uploadingAsset === 'productModal'
+                        ? `Uploading ${uploadProgress}%...`
+                        : 'Upload Image'}
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
+                      disabled={uploadingAsset === 'productModal'}
                       className="sr-only"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
+                        e.target.value = '';
                         if (!file) return;
-                        handleProductImageFileSelect(file, (dataUrl) => {
-                          setProdImageUrl(dataUrl);
-                          showToast(`Loaded image ${file.name}`);
-                        });
+                        void handleImageFileUpload(
+                          file,
+                          'products',
+                          'productModal',
+                          (downloadUrl) => setProdImageUrl(downloadUrl),
+                          'Uploaded product image',
+                        );
                       }}
                     />
                   </label>
@@ -2848,16 +2920,23 @@ export function MerchantDashboard() {
                     className="flex-1 min-w-0 px-gutter-sm py-gutter-xs rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface font-mono text-mono-sm"
                   />
                   <label className="px-gutter-sm py-gutter-xs rounded border border-light-outline-variant bg-light-surface dark:bg-dark-surface font-label text-label-md cursor-pointer shrink-0">
-                    Upload
+                    {uploadingAsset === 'bannerModal' ? `Uploading ${uploadProgress}%...` : 'Upload'}
                     <input
                       type="file"
                       accept="image/*"
+                      disabled={uploadingAsset === 'bannerModal'}
                       className="sr-only"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
-                        if (file) {
-                          handleProductImageFileSelect(file, (url) => setBannerImageUrl(url));
-                        }
+                        e.target.value = '';
+                        if (!file) return;
+                        void handleImageFileUpload(
+                          file,
+                          'banners',
+                          'bannerModal',
+                          (downloadUrl) => setBannerImageUrl(downloadUrl),
+                          'Uploaded banner image',
+                        );
                       }}
                     />
                   </label>

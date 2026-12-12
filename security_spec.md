@@ -13,7 +13,7 @@
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Shadow/Ghost Field on Product Create**: `{ id: "p1", ..., isFeaturedAdminOverride: true }` -> Rejected by `keys().hasOnly(...)`.
-2. **Unverified Email Spoof Admin**: `auth.token.email = "Murshid.lk@gmail.com"`, `email_verified = false` -> Rejected by `isVerifiedUser()`.
+2. **Unverified Email Spoof Admin**: `auth.token.email = "computerdemoai@gmail.com"`, `email_verified = false` -> Rejected by `isVerifiedUser()`.
 3. **Oversized ID Poisoning**: `productId = "a".repeat(300)` or `"../admin"` -> Rejected by `isValidId()`.
 4. **Ownership Hijack on Store Create**: `{ storeId: "s1", ownerUid: "victim_uid", ... }` -> Rejected by `data.ownerUid == request.auth.uid`.
 5. **Immutable Field Tamper on Update**: Changing `ownerUid` or `createdAt` on an existing product -> Rejected by immutability check + `affectedKeys().hasOnly(...)`.

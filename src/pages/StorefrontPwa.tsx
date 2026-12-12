@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
+} from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
+import { formatFirebaseAuthError, getFirebaseAuthErrorCode } from '../utils/firebaseAuthErrors';
 import { GeminiMapsStudio } from '../components/GeminiMapsStudio';
 import { Icon } from '../components/Icon';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -3577,6 +3584,30 @@ export function StorefrontPwa() {
                             let resolvedAddresses: SavedQnasAddress[] = [];
                             let resolvedSelectedAddrId = '';
                             let loginSucceeded = false;
+                            let firebaseLoginError: unknown = null;
+
+                            try {
+                              const cred = await signInWithEmailAndPassword(
+                                auth,
+                                cleanEmail,
+                                cleanPassword,
+                              );
+                              loginSucceeded = true;
+                              resolvedName =
+                                cred.user.displayName?.trim() || resolvedName;
+                            } catch (fbErr) {
+                              firebaseLoginError = fbErr;
+                              const code = getFirebaseAuthErrorCode(fbErr);
+                              if (
+                                code === 'auth/user-disabled' ||
+                                code === 'auth/too-many-requests' ||
+                                code === 'auth/invalid-email' ||
+                                code === 'auth/operation-not-allowed'
+                              ) {
+                                showToast(formatFirebaseAuthError(fbErr));
+                                return;
+                              }
+                            }
 
                             try {
                               const res = await fetch('/api/store-sync/customer-login', {
@@ -3600,6 +3631,10 @@ export function StorefrontPwa() {
                                   selectedAddressId?: string;
                                 };
                               };
+                              if (res.status === 403) {
+                                showToast(data.error || 'Customer account is disabled.');
+                                return;
+                              }
                               if (res.ok && data.ok && data.profile) {
                                 loginSucceeded = true;
                                 resolvedName = data.profile.name || resolvedName;
@@ -3611,17 +3646,17 @@ export function StorefrontPwa() {
                                     data.profile.addresses[0]?.id ||
                                     '';
                                 }
-                              } else if (res.status === 401 || res.status === 403) {
-                                showToast(data.error || 'Invalid email or password.');
-                                return;
                               }
                             } catch {
-                              // try Firebase fallback below
+                              // offline or not in server ledger
                             }
 
                             if (!loginSucceeded) {
                               showToast(
-                                'No customer account found for this email — switch to Sign Up to register.',
+                                formatFirebaseAuthError(
+                                  firebaseLoginError,
+                                  'Invalid email or password. Switch to Sign Up if you are new.',
+                                ),
                               );
                               return;
                             }
@@ -3667,8 +3702,34 @@ export function StorefrontPwa() {
                           } else {
                             const resolvedName =
                               authNameInput.trim() || cleanEmail.split('@')[0] || 'Customer';
+                            let verificationSent = false;
                             try {
-                              const res = await fetch('/api/store-sync/customer-signup', {
+                              const cred = await createUserWithEmailAndPassword(
+                                auth,
+                                cleanEmail,
+                                cleanPassword,
+                              );
+                              await updateProfile(cred.user, {
+                                displayName: resolvedName,
+                              }).catch(() => {});
+                              try {
+                                await sendEmailVerification(cred.user);
+                                verificationSent = true;
+                              } catch {
+                                verificationSent = false;
+                              }
+                            } catch (fbErr) {
+                              showToast(
+                                formatFirebaseAuthError(
+                                  fbErr,
+                                  'Could not create email account.',
+                                ),
+                              );
+                              return;
+                            }
+
+                            try {
+                              await fetch('/api/store-sync/customer-signup', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
@@ -3681,19 +3742,9 @@ export function StorefrontPwa() {
                                   authMethod: 'email',
                                 }),
                               });
-                              const data = (await res.json().catch(() => ({}))) as {
-                                ok?: boolean;
-                                error?: string;
-                              };
-                              if (!res.ok) {
-                                showToast(data.error || 'Could not create email account.');
-                                return;
-                              }
                             } catch {
-                              // ignore network failure
+                              // ignore secondary sync failure
                             }
-
-                            // Account persisted & hashed on server (with optional Firebase sync server-side)
 
                             const syncRes = registerOrSyncStoreCustomer({
                               name: resolvedName,
@@ -3725,7 +3776,11 @@ export function StorefrontPwa() {
                               // ignore
                             }
                             void syncStoreOrdersAndProfilesNow();
-                            showToast(`Account created for ${resolvedName} (${cleanEmail})`);
+                            showToast(
+                              verificationSent
+                                ? `Account created! Verification email sent to ${cleanEmail}`
+                                : `Account created for ${resolvedName} (${cleanEmail})`,
+                            );
                             setScreen('profile');
                           }
                         } finally {

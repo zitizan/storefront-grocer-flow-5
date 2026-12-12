@@ -1,11 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
+import { formatFirebaseAuthError, getFirebaseAuthErrorCode } from '../utils/firebaseAuthErrors';
 import {
   clearExpiredGoogleSheetsToken,
   extractSpreadsheetIdFromUrl,
@@ -103,6 +109,7 @@ import {
   deleteProductFromFirestore,
   deleteShippingMethodFromFirestore,
   deleteTenantFromFirestore,
+  ensureBootstrappedAdminDocInFirestore,
   fetchAllTenantsForAdminFromFirestore,
   isCurrentUserAdminInFirestore,
   isFirebaseVerifiedSession,
@@ -129,7 +136,7 @@ import { logger } from '../utils/logger';
 const FRESH_BOOT_CONFIG = deriveFreshStoreBootConfig(
   ((import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {}),
 );
-const BOOTSTRAP_ADMIN_EMAIL = 'murshid.lk@gmail.com';
+const BOOTSTRAP_ADMIN_EMAIL = 'computerdemoai@gmail.com';
 
 const INITIAL_CATALOG_DEPARTMENTS: CatalogDepartment[] = STORE_DEPARTMENTS.map((dept, idx) => ({
   id: `dept-init-${idx + 1}`,
@@ -271,6 +278,9 @@ interface AppStateContextValue {
   cloudSyncActive: boolean;
   isFreshStoreMode: boolean;
   signInWithGoogle: (targetRoute?: AppRoute) => Promise<{ ok: boolean; error?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  resendVerificationEmail: () => Promise<{ ok: boolean; error?: string }>;
+  refreshFirebaseAuthUser: () => Promise<{ ok: boolean; emailVerified: boolean; error?: string }>;
   syncWorkspaceToCloudNow: () => Promise<void>;
   loginWithCredentials: (
     identifier: string,
@@ -295,7 +305,12 @@ interface AppStateContextValue {
     password: string;
     storeName: string;
     whatsappNumber: string;
-  }) => { ok: boolean; error?: string; user?: PlatformUser };
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    user?: PlatformUser;
+    verificationEmailSent?: boolean;
+  }>;
   logout: () => void;
 
   // Store Workspace Isolation
@@ -1281,6 +1296,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       if (fbUser && fbUser.emailVerified && fbUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
         void (async () => {
           try {
+            await ensureBootstrappedAdminDocInFirestore();
             await cleanupStoreByKeywordInFirestore('khan');
             const cloudTenants = await fetchAllTenantsForAdminFromFirestore();
             if (cloudTenants && cloudTenants.length > 0) {
@@ -3775,24 +3791,174 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       password: string;
       targetRoute?: AppRoute;
     }): Promise<{ ok: boolean; error?: string; user?: PlatformUser }> => {
+      const cleanIdentifier = input.identifier.trim();
+      const cleanPassword = input.password.trim();
+
+      if (input.method === 'email') {
+        const cleanEmail = cleanIdentifier.toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+          return { ok: false, error: 'Please enter a valid work email address.' };
+        }
+        if (!cleanPassword || cleanPassword.length < 4) {
+          return { ok: false, error: 'Please enter your password.' };
+        }
+
+        // Primary: Firebase Authentication Email/Password Sign-In
+        let firebaseError: unknown = null;
+        try {
+          const cred = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
+          const fbUser = cred.user;
+          setFirebaseUser(fbUser);
+
+          const existingUser = users.find((u) => u.email.toLowerCase() === cleanEmail);
+          if (existingUser && existingUser.status === 'DISABLED') {
+            await signOut(auth);
+            return {
+              ok: false,
+              error: `Account for ${existingUser.name} is currently disabled by Super Admin.`,
+            };
+          }
+
+          const isBootAdmin = fbUser.emailVerified && cleanEmail === BOOTSTRAP_ADMIN_EMAIL;
+          const resolvedRole = isBootAdmin
+            ? 'SUPER_ADMIN'
+            : existingUser?.role || 'MERCHANT';
+          const resolvedUser: PlatformUser = existingUser
+            ? {
+                ...existingUser,
+                role: resolvedRole,
+                name: fbUser.displayName?.trim() || existingUser.name,
+                password: cleanPassword,
+              }
+            : {
+                id: `usr-${fbUser.uid.slice(0, 12)}`,
+                name: fbUser.displayName?.trim() || cleanEmail.split('@')[0] || 'Merchant',
+                email: cleanEmail,
+                role: resolvedRole,
+                tenantStore: isBootAdmin ? 'Global Platform' : branding.storeName,
+                lastActive: 'Active',
+                status: 'ACTIVE',
+                password: cleanPassword,
+              };
+
+          if (fbUser.emailVerified) {
+            void syncSignedInUserProfile(resolvedUser).catch((err) => {
+              console.error('Profile sync error:', err);
+            });
+          }
+
+          const loggedIn = completePlatformSessionLogin(resolvedUser, input.targetRoute);
+          if (!fbUser.emailVerified) {
+            showToast(
+              `Signed in as ${loggedIn.name}. Verify your email to enable Firestore cloud sync.`,
+            );
+          }
+          return { ok: true, user: loggedIn };
+        } catch (err) {
+          firebaseError = err;
+          const code = getFirebaseAuthErrorCode(err);
+          if (
+            code === 'auth/user-disabled' ||
+            code === 'auth/too-many-requests' ||
+            code === 'auth/invalid-email' ||
+            code === 'auth/operation-not-allowed' ||
+            code === 'auth/network-request-failed'
+          ) {
+            return { ok: false, error: formatFirebaseAuthError(err) };
+          }
+        }
+
+        // Legacy fallback for pre-seeded local or server ledger credentials
+        const localAttempt = loginWithCredentials(
+          cleanEmail,
+          cleanPassword,
+          input.targetRoute,
+          'email',
+        );
+        if (localAttempt.ok) {
+          if (cleanPassword.length >= 6) {
+            void createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword)
+              .then((cred) => {
+                if (localAttempt.user?.name) {
+                  void updateProfile(cred.user, { displayName: localAttempt.user.name }).catch(
+                    () => {},
+                  );
+                }
+                setFirebaseUser(cred.user);
+              })
+              .catch(() => {
+                // ignore if account already exists in Firebase with a different password
+              });
+          }
+          return localAttempt;
+        }
+
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier: cleanEmail,
+              password: cleanPassword,
+            }),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            ok?: boolean;
+            error?: string;
+            user?: {
+              email: string;
+              phone?: string;
+              name: string;
+              role: 'SUPER_ADMIN' | 'MERCHANT' | 'STAFF';
+              tenantStore: string;
+            };
+          };
+          if (res.ok && data.ok && data.user) {
+            const syncedUser: PlatformUser = {
+              id: `usr-${Date.now()}`,
+              name: data.user.name,
+              email: data.user.email,
+              phone: data.user.phone || undefined,
+              role: data.user.role,
+              tenantStore: data.user.tenantStore,
+              lastActive: 'Active',
+              status: 'ACTIVE',
+              password: cleanPassword,
+            };
+            const loggedIn = completePlatformSessionLogin(syncedUser, input.targetRoute);
+            return { ok: true, user: loggedIn };
+          }
+        } catch {
+          // fall through to Firebase error below
+        }
+
+        return {
+          ok: false,
+          error: formatFirebaseAuthError(
+            firebaseError,
+            localAttempt.error || 'Invalid email or password.',
+          ),
+        };
+      }
+
+      // Mobile credential sign-in
       const localAttempt = loginWithCredentials(
-        input.identifier,
-        input.password,
+        cleanIdentifier,
+        cleanPassword,
         input.targetRoute,
-        input.method,
+        'mobile',
       );
       if (localAttempt.ok) {
         return localAttempt;
       }
 
-      // Check server scrypt credentials ledger (supports cross-device registered merchants/staff)
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            identifier: input.identifier,
-            password: input.password,
+            identifier: cleanIdentifier,
+            password: cleanPassword,
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
@@ -3816,7 +3982,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             tenantStore: data.user.tenantStore,
             lastActive: 'Active',
             status: 'ACTIVE',
-            password: input.password.trim(),
+            password: cleanPassword,
           };
           const loggedIn = completePlatformSessionLogin(syncedUser, input.targetRoute);
           return { ok: true, user: loggedIn };
@@ -3825,12 +3991,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           return { ok: false, error: data.error };
         }
       } catch {
-        // continue to Firebase Email/Password check below if configured
+        // ignore network error
       }
 
       return localAttempt;
     },
-    [loginWithCredentials, completePlatformSessionLogin],
+    [users, branding.storeName, loginWithCredentials, completePlatformSessionLogin, showToast],
   );
 
   const completeInvitedUserPassword = useCallback(
@@ -3924,13 +4090,18 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   );
 
   const registerMerchantAccount = useCallback(
-    (input: {
+    async (input: {
       name: string;
       email: string;
       password: string;
       storeName: string;
       whatsappNumber: string;
-    }): { ok: boolean; error?: string; user?: PlatformUser } => {
+    }): Promise<{
+      ok: boolean;
+      error?: string;
+      user?: PlatformUser;
+      verificationEmailSent?: boolean;
+    }> => {
       const cleanName = input.name.trim();
       const cleanEmail = input.email.trim().toLowerCase();
       const cleanPass = input.password.trim();
@@ -3951,12 +4122,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         });
         return { ok: false, error: 'Please enter a valid email address.' };
       }
-      if (cleanPass.length < 4) {
+      if (cleanPass.length < 6) {
         logger.trackAuthEvent('REGISTER_FAILURE', {
           email: cleanEmail,
           reason: 'PASSWORD_TOO_SHORT',
         });
-        return { ok: false, error: 'Password must be at least 4 characters.' };
+        return { ok: false, error: 'Password must be at least 6 characters.' };
       }
       if (users.some((u) => u.email.toLowerCase() === cleanEmail)) {
         logger.trackAuthEvent('REGISTER_FAILURE', {
@@ -3979,6 +4150,29 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      // Create real Firebase Auth Email/Password user
+      let fbUid = '';
+      let verificationEmailSent = false;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass);
+        fbUid = cred.user.uid;
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+        try {
+          await sendEmailVerification(cred.user);
+          verificationEmailSent = true;
+        } catch {
+          verificationEmailSent = false;
+        }
+        setFirebaseUser(cred.user);
+      } catch (err) {
+        const errMsg = formatFirebaseAuthError(err, 'Could not create your Firebase account.');
+        logger.trackAuthEvent('REGISTER_FAILURE', {
+          email: cleanEmail,
+          reason: getFirebaseAuthErrorCode(err) || 'FIREBASE_REGISTER_ERROR',
+        });
+        return { ok: false, error: errMsg };
+      }
+
       const nowLabel = new Date().toLocaleDateString('en-US', {
         month: 'short',
         day: 'numeric',
@@ -3987,7 +4181,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
       const formattedPhone = cleanPhone ? formatLoginPhone(cleanPhone) : undefined;
       const newUser: PlatformUser = {
-        id: `usr-${Date.now()}`,
+        id: fbUid ? `usr-${fbUid.slice(0, 12)}` : `usr-${Date.now()}`,
         name: cleanName,
         email: cleanEmail,
         phone: formattedPhone,
@@ -4045,11 +4239,79 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         emptyStoreInitialized: true,
       });
       navigate('/merchant');
-      showToast(`Created new empty store "${cleanStore}". Ready to configure!`);
-      return { ok: true, user: newUser };
+      showToast(
+        verificationEmailSent
+          ? `Created "${cleanStore}". Verification email sent to ${cleanEmail}!`
+          : `Created new empty store "${cleanStore}". Ready to configure!`,
+      );
+      return { ok: true, user: newUser, verificationEmailSent };
     },
     [users, applyWorkspaceSnapshot, navigate, showToast],
   );
+
+  const sendPasswordReset = useCallback(
+    async (emailInput: string): Promise<{ ok: boolean; error?: string }> => {
+      const cleanEmail = emailInput.trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return { ok: false, error: 'Please enter your work email address first.' };
+      }
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        showToast(`Password reset email sent to ${cleanEmail}`);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: formatFirebaseAuthError(err, 'Could not send reset email.') };
+      }
+    },
+    [showToast],
+  );
+
+  const resendVerificationEmail = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    if (!auth.currentUser) {
+      return { ok: false, error: 'No Firebase account is currently signed in.' };
+    }
+    try {
+      await sendEmailVerification(auth.currentUser);
+      showToast(`Verification email sent to ${auth.currentUser.email || 'your email'}`);
+      return { ok: true };
+    } catch (err) {
+      const msg = formatFirebaseAuthError(err, 'Could not send verification email.');
+      showToast(msg);
+      return { ok: false, error: msg };
+    }
+  }, [showToast]);
+
+  const refreshFirebaseAuthUser = useCallback(async (): Promise<{
+    ok: boolean;
+    emailVerified: boolean;
+    error?: string;
+  }> => {
+    if (!auth.currentUser) {
+      return { ok: false, emailVerified: false, error: 'No Firebase account is currently signed in.' };
+    }
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      const reloaded = auth.currentUser;
+      setFirebaseUser(reloaded ? ({ ...reloaded } as FirebaseUser) : null);
+      if (reloaded?.emailVerified) {
+        if (authUser) {
+          void syncSignedInUserProfile(authUser).catch(() => {});
+        }
+        showToast('Email verified! Cloud database sync is now active.');
+        return { ok: true, emailVerified: true };
+      }
+      showToast('Email is not verified yet. Please click the link in your inbox first.');
+      return { ok: true, emailVerified: false };
+    } catch (err) {
+      const msg = formatFirebaseAuthError(err, 'Could not refresh verification status.');
+      showToast(msg);
+      return { ok: false, emailVerified: false, error: msg };
+    }
+  }, [authUser, showToast]);
 
   const syncWorkspaceToCloudNow = useCallback(async () => {
     if (!isFirebaseVerifiedSession()) {
@@ -4264,6 +4526,9 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         cloudSyncActive: Boolean(firebaseUser && firebaseUser.emailVerified),
         isFreshStoreMode: FRESH_BOOT_CONFIG.enabled,
         signInWithGoogle,
+        sendPasswordReset,
+        resendVerificationEmail,
+        refreshFirebaseAuthUser,
         syncWorkspaceToCloudNow,
         loginWithCredentials,
         loginWithMultiMethod,

@@ -1,0 +1,31 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'computerdemoai@gmail.com';
+    }
+
+    // Storefront, catalog, banner, branding, platform, and studio image uploads
+    match /stores/{storeId}/{folder}/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin() || (
+        request.auth != null
+        && folder in ['products', 'categories', 'banners', 'branding', 'platform', 'studio']
+        && request.resource != null
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*')
+      );
+      allow delete: if isAdmin() || request.auth != null;
+    }
+
+    // Full admin access across bucket; default deny for everyone else
+    match /{allPaths=**} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

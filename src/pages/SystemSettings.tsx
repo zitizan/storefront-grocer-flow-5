@@ -1,12 +1,47 @@
 import { useState } from 'react';
 import { SidebarShell } from '../components/SidebarShell';
 import { useAppState } from '../context/AppStateContext';
+import { uploadImageToFirebaseStorage } from '../services/firebaseStorage';
 
 const ALL_CHANNELS = ['WhatsApp', 'COD', 'Stripe', 'PayPal', 'Razorpay', 'Paystack', 'Telegram'];
 
 export function SystemSettings() {
-  const { systemSettings, saveSystemSettings, showToast } = useAppState();
+  const { activeStoreKey, systemSettings, saveSystemSettings, showToast } = useAppState();
   const [form, setForm] = useState(systemSettings);
+  const [uploadingField, setUploadingField] = useState<'favicon' | 'lightLogo' | 'darkLogo' | null>(
+    null,
+  );
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+
+  const handlePlatformAssetUpload = async (
+    field: 'favicon' | 'lightLogo' | 'darkLogo',
+    file: File,
+  ) => {
+    setUploadingField(field);
+    setUploadProgress(0);
+    try {
+      const result = await uploadImageToFirebaseStorage(file, {
+        storeKey: activeStoreKey || 'platform',
+        folder: 'platform',
+        onProgress: (pct) => setUploadProgress(pct),
+      });
+      setForm((prev) => {
+        if (field === 'favicon') {
+          return { ...prev, faviconFile: file.name, faviconUrl: result.downloadUrl };
+        }
+        if (field === 'lightLogo') {
+          return { ...prev, lightLogoFile: file.name, lightLogoUrl: result.downloadUrl };
+        }
+        return { ...prev, darkLogoFile: file.name, darkLogoUrl: result.downloadUrl };
+      });
+      showToast(`Uploaded ${file.name} to Firebase Storage`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to upload image to Firebase Storage.');
+    } finally {
+      setUploadingField(null);
+      setUploadProgress(0);
+    }
+  };
 
   const toggleChannel = (channel: string) => {
     setForm((prev) => {
@@ -103,19 +138,33 @@ export function SystemSettings() {
                   Favicon (32×32 PNG/SVG)
                 </span>
                 <label className="cursor-pointer px-gutter-md py-gutter-sm rounded border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary flex items-center justify-between gap-gutter-sm font-mono text-mono-sm">
-                  <span className="truncate">{form.faviconFile}</span>
+                  <span className="flex items-center gap-2 min-w-0">
+                    {form.faviconUrl && (
+                      <img
+                        src={form.faviconUrl}
+                        alt="Platform favicon"
+                        className="w-5 h-5 rounded object-contain shrink-0"
+                      />
+                    )}
+                    <span className="truncate">
+                      {uploadingField === 'favicon'
+                        ? `Uploading ${uploadProgress}%...`
+                        : form.faviconFile}
+                    </span>
+                  </span>
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    upload
+                    {uploadingField === 'favicon' ? 'hourglass_top' : 'upload'}
                   </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={uploadingField === 'favicon'}
                     className="sr-only"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (f) {
-                        setForm((prev) => ({ ...prev, faviconFile: f.name }));
-                        showToast(`Selected ${f.name}`);
+                        void handlePlatformAssetUpload('favicon', f);
                       }
                     }}
                   />
@@ -126,19 +175,33 @@ export function SystemSettings() {
                   Light Mode Logo
                 </span>
                 <label className="cursor-pointer px-gutter-md py-gutter-sm rounded border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary flex items-center justify-between gap-gutter-sm font-mono text-mono-sm">
-                  <span className="truncate">{form.lightLogoFile}</span>
+                  <span className="flex items-center gap-2 min-w-0">
+                    {form.lightLogoUrl && (
+                      <img
+                        src={form.lightLogoUrl}
+                        alt="Light mode logo"
+                        className="w-5 h-5 rounded object-contain shrink-0"
+                      />
+                    )}
+                    <span className="truncate">
+                      {uploadingField === 'lightLogo'
+                        ? `Uploading ${uploadProgress}%...`
+                        : form.lightLogoFile}
+                    </span>
+                  </span>
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    upload
+                    {uploadingField === 'lightLogo' ? 'hourglass_top' : 'upload'}
                   </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={uploadingField === 'lightLogo'}
                     className="sr-only"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (f) {
-                        setForm((prev) => ({ ...prev, lightLogoFile: f.name }));
-                        showToast(`Selected ${f.name}`);
+                        void handlePlatformAssetUpload('lightLogo', f);
                       }
                     }}
                   />
@@ -149,19 +212,33 @@ export function SystemSettings() {
                   Dark Mode Logo
                 </span>
                 <label className="cursor-pointer px-gutter-md py-gutter-sm rounded border border-dashed border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-light-primary dark:hover:border-dark-primary flex items-center justify-between gap-gutter-sm font-mono text-mono-sm">
-                  <span className="truncate">{form.darkLogoFile}</span>
+                  <span className="flex items-center gap-2 min-w-0">
+                    {form.darkLogoUrl && (
+                      <img
+                        src={form.darkLogoUrl}
+                        alt="Dark mode logo"
+                        className="w-5 h-5 rounded object-contain bg-[#0E150C] shrink-0"
+                      />
+                    )}
+                    <span className="truncate">
+                      {uploadingField === 'darkLogo'
+                        ? `Uploading ${uploadProgress}%...`
+                        : form.darkLogoFile}
+                    </span>
+                  </span>
                   <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    upload
+                    {uploadingField === 'darkLogo' ? 'hourglass_top' : 'upload'}
                   </span>
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={uploadingField === 'darkLogo'}
                     className="sr-only"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = '';
                       if (f) {
-                        setForm((prev) => ({ ...prev, darkLogoFile: f.name }));
-                        showToast(`Selected ${f.name}`);
+                        void handlePlatformAssetUpload('darkLogo', f);
                       }
                     }}
                   />

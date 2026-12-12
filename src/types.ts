@@ -200,8 +200,11 @@ export interface SystemSettingsState {
   currencySymbol: string;
   primaryColorHex: string;
   faviconFile: string;
+  faviconUrl?: string;
   lightLogoFile: string;
+  lightLogoUrl?: string;
   darkLogoFile: string;
+  darkLogoUrl?: string;
   rootDomain: string;
   cnameTarget: string;
   wildcardSubdomains: boolean;
