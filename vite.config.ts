@@ -27,8 +27,12 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
           runtimeCaching: [
+            {
+              urlPattern: /^\/__\//,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /\/api\/(?:sync-google-sheet|google-sheet-demo\.csv|domains\/.*|google-sheets\/.*|store-sync\/.*)/i,
               handler: 'NetworkOnly',

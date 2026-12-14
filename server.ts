@@ -95,6 +95,117 @@ function normalizeGoogleSheetCsvUrl(inputUrl: string): { isDemo: boolean; csvUrl
 
 async function startServer() {
   const app = express();
+
+  const FIREBASE_AUTH_UPSTREAM_HOST = 'infinite-pilot-2n56p.firebaseapp.com';
+  const FIREBASE_AUTH_UPSTREAM_ORIGIN = `https://${FIREBASE_AUTH_UPSTREAM_HOST}`;
+  const MAX_PROXY_BODY_BYTES = 5 * 1024 * 1024;
+  const HOP_BY_HOP_REQUEST_HEADERS = new Set([
+    'host',
+    'connection',
+    'accept-encoding',
+    'content-length',
+    'transfer-encoding',
+    'keep-alive',
+    'proxy-connection',
+    'te',
+    'trailer',
+    'upgrade',
+  ]);
+  const EXCLUDED_RESPONSE_HEADERS = new Set([
+    'content-encoding',
+    'content-length',
+    'transfer-encoding',
+    'connection',
+    'set-cookie',
+  ]);
+
+  app.use(['/__/auth', '/__/firebase'], async (req, res) => {
+    try {
+      const targetUrl = new URL(req.originalUrl, FIREBASE_AUTH_UPSTREAM_ORIGIN);
+      const isAllowedPath =
+        targetUrl.origin === FIREBASE_AUTH_UPSTREAM_ORIGIN &&
+        (targetUrl.pathname === '/__/auth' ||
+          targetUrl.pathname.startsWith('/__/auth/') ||
+          targetUrl.pathname === '/__/firebase' ||
+          targetUrl.pathname.startsWith('/__/firebase/'));
+
+      if (!isAllowedPath) {
+        res.status(400).send('Invalid Firebase Auth proxy path');
+        return;
+      }
+
+      const upstreamHeaders = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        const lowerKey = key.toLowerCase();
+        if (HOP_BY_HOP_REQUEST_HEADERS.has(lowerKey) || value === undefined) continue;
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            upstreamHeaders.append(lowerKey, item);
+          }
+        } else {
+          upstreamHeaders.set(lowerKey, value);
+        }
+      }
+      upstreamHeaders.set('host', FIREBASE_AUTH_UPSTREAM_HOST);
+
+      let requestBody: Uint8Array<ArrayBuffer> | undefined;
+      const method = req.method.toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_PROXY_BODY_BYTES) {
+            res.status(413).send('Request entity too large');
+            return;
+          }
+          chunks.push(buf);
+        }
+        if (chunks.length > 0) {
+          const merged = Buffer.concat(chunks);
+          const arrayBuffer = new ArrayBuffer(merged.byteLength);
+          const view = new Uint8Array(arrayBuffer);
+          view.set(merged);
+          requestBody = view;
+        }
+      }
+
+      const upstream = await fetch(targetUrl.toString(), {
+        method,
+        headers: upstreamHeaders,
+        body: requestBody,
+        redirect: 'manual',
+      });
+
+      res.status(upstream.status);
+      upstream.headers.forEach((value, key) => {
+        if (EXCLUDED_RESPONSE_HEADERS.has(key.toLowerCase())) return;
+        res.setHeader(key, value);
+      });
+
+      const headersWithGetSetCookie = upstream.headers as Headers & {
+        getSetCookie?: () => string[];
+      };
+      const setCookies =
+        typeof headersWithGetSetCookie.getSetCookie === 'function'
+          ? headersWithGetSetCookie.getSetCookie()
+          : (() => {
+              const single = upstream.headers.get('set-cookie');
+              return single ? [single] : [];
+            })();
+      if (setCookies.length > 0) {
+        res.setHeader('set-cookie', setCookies);
+      }
+
+      const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
+      res.send(bodyBuffer);
+    } catch (err) {
+      console.error('Firebase Auth reverse-proxy error:', err);
+      res.status(502).send('Bad Gateway');
+    }
+  });
+
   app.use(express.json({ limit: '5mb' }));
 
   const normalizeHost = (value?: string) =>

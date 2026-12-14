@@ -4,7 +4,21 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const CUSTOM_AUTH_DOMAINS = [
+  'loft-food-mart.ai.studio',
+  'loft-food-mart-66335504934.europe-west1.run.app',
+  'store.technzones.com',
+];
+
+const resolvedAuthDomain =
+  typeof window !== 'undefined' && CUSTOM_AUTH_DOMAINS.includes(window.location.hostname)
+    ? window.location.hostname
+    : firebaseConfig.authDomain;
+
+const app = initializeApp({
+  ...firebaseConfig,
+  authDomain: resolvedAuthDomain,
+});
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
